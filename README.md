@@ -4,7 +4,7 @@ A two-party escrow where the release condition is written in plain
 language instead of code, and disputes are settled by GenLayer
 validators reading the evidence rather than by a deterministic check.
 
-**Live:** https://nathbabu.github.io/evidence-escrow/
+**Live:** https://nathbabu.github.io/evidence-escrow-app/
 **Network:** GenLayer testnet Bradbury
 
 ## What's in this repo
