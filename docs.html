@@ -134,6 +134,13 @@ tailwind.config = {
           <div class="hidden md:block h-[2px] flex-grow bg-outline-variant mx-2"></div>
           <div class="flex flex-col items-center relative w-full md:w-auto group">
             <div class="w-14 h-14 rounded-full bg-surface-container-high border-2 border-outline-variant flex items-center justify-center mb-3">
+              <span class="material-symbols-outlined text-on-surface-variant" aria-hidden="true">handshake</span>
+            </div>
+            <span class="font-label-caps text-label-caps text-on-surface-variant">Accepted</span>
+          </div>
+          <div class="hidden md:block h-[2px] flex-grow bg-outline-variant mx-2"></div>
+          <div class="flex flex-col items-center relative w-full md:w-auto group">
+            <div class="w-14 h-14 rounded-full bg-surface-container-high border-2 border-outline-variant flex items-center justify-center mb-3">
               <span class="material-symbols-outlined text-on-surface-variant" aria-hidden="true">account_balance_wallet</span>
             </div>
             <span class="font-label-caps text-label-caps text-on-surface-variant">Funded</span>
@@ -155,7 +162,11 @@ tailwind.config = {
         </div>
         <div class="border-t border-white/5 pt-6 flex items-center gap-3">
           <span class="material-symbols-outlined text-outline-variant" aria-hidden="true">cancel</span>
-          <p class="font-body-sm text-body-sm text-on-surface-variant"><code class="font-code-md text-error">cancel_deal()</code> can branch off from Filed, Funded, or an early Disputed state where the payee hasn't responded yet, straight to a fifth state, <span class="text-error font-code-md">Cancelled</span>, refunding the payer in full if the deal was already funded.</p>
+          <p class="font-body-sm text-body-sm text-on-surface-variant"><code class="font-code-md text-error">cancel_deal()</code> can branch off from Filed (awaiting the payee's acceptance), Funded, or an early Disputed state where the payee hasn't responded yet, straight to a fifth state, <span class="text-error font-code-md">Cancelled</span>, refunding the payer in full if the deal was already funded.</p>
+        </div>
+        <div class="border-t border-white/5 pt-6 flex items-center gap-3 mt-4">
+          <span class="material-symbols-outlined text-primary" aria-hidden="true">handshake</span>
+          <p class="font-body-sm text-body-sm text-on-surface-variant">A deal opens at <span class="text-on-surface-variant font-code-md">Filed</span> and waits for the payee to <code class="font-code-md text-primary">accept_deal()</code> before the payer can fund it, so nobody is bound to terms they never agreed to. Once a dispute is open, each side gets one <code class="font-code-md text-primary">submit_evidence()</code> call, which locks after submitting, so neither party can revise their account after seeing the other's.</p>
         </div>
       </div>
     </section>
@@ -181,6 +192,11 @@ tailwind.config = {
               <td class="py-4 px-6 font-body-sm text-body-sm text-on-surface-variant">Deploys the deal. The deployer becomes the payer.</td>
             </tr>
             <tr class="hover:bg-white/5 transition-colors">
+              <td class="py-4 px-6 text-primary">accept_deal()</td>
+              <td class="py-4 px-6"><span class="bg-secondary/10 text-secondary px-2 py-1 rounded text-xs border border-secondary/30">payee</span></td>
+              <td class="py-4 px-6 font-body-sm text-body-sm text-on-surface-variant">Payee accepts the terms, moving the deal from AwaitingAcceptance to AwaitingFunding so the payer can fund it.</td>
+            </tr>
+            <tr class="hover:bg-white/5 transition-colors">
               <td class="py-4 px-6 text-primary">fund()</td>
               <td class="py-4 px-6"><span class="bg-primary/10 text-primary px-2 py-1 rounded text-xs border border-primary/30">payer</span></td>
               <td class="py-4 px-6 font-body-sm text-body-sm text-on-surface-variant">Deposits the escrowed amount, payable, callable once.</td>
@@ -198,7 +214,7 @@ tailwind.config = {
             <tr class="hover:bg-white/5 transition-colors">
               <td class="py-4 px-6 text-primary">submit_evidence(evidence, evidence_url)</td>
               <td class="py-4 px-6"><span class="bg-secondary/10 text-secondary px-2 py-1 rounded text-xs border border-secondary/30">payer/payee</span></td>
-              <td class="py-4 px-6 font-body-sm text-body-sm text-on-surface-variant">Records your side. First call opens the dispute and starts the 24-hour response window.</td>
+              <td class="py-4 px-6 font-body-sm text-body-sm text-on-surface-variant">Records your side, once — it locks after submitting and can't be overwritten. First call opens the dispute and starts the 24-hour response window.</td>
             </tr>
             <tr class="hover:bg-white/5 transition-colors">
               <td class="py-4 px-6 text-primary">resolve_dispute()</td>
@@ -206,7 +222,7 @@ tailwind.config = {
               <td class="py-4 px-6 font-body-sm text-body-sm text-on-surface-variant">Triggers the AI-arbitrated ruling, once both sides responded or the window passed.</td>
             </tr>
             <tr class="hover:bg-white/5 transition-colors">
-              <td class="py-4 px-6 text-tertiary-fixed-dim">get_terms / get_status / get_parties / get_balance / get_evidence / get_ruling / get_dispute_opened_at</td>
+              <td class="py-4 px-6 text-tertiary-fixed-dim">get_terms / get_status / get_acceptance / get_parties / get_balance / get_evidence / get_ruling / get_dispute_opened_at</td>
               <td class="py-4 px-6"><span class="bg-tertiary-fixed-dim/10 text-tertiary-fixed-dim px-2 py-1 rounded text-xs border border-tertiary-fixed-dim/30">anyone</span></td>
               <td class="py-4 px-6 font-body-sm text-body-sm text-on-surface-variant">Read-only state.</td>
             </tr>
@@ -240,7 +256,7 @@ tailwind.config = {
 <span class="text-secondary">def</span> <span class="text-primary">cancel_deal</span>(self) -&gt; <span class="text-tertiary-fixed-dim">None</span>:
     <span class="text-secondary">if</span> gl.message.sender_address != self.payer:
         <span class="text-secondary">raise</span> gl.vm.UserError(<span class="text-error">"Only the payer can cancel"</span>)
-    allowed = self.status <span class="text-secondary">in</span> (<span class="text-error">"AwaitingFunding"</span>, <span class="text-error">"Funded"</span>) <span class="text-secondary">or</span> (
+    allowed = self.status <span class="text-secondary">in</span> (<span class="text-error">"AwaitingAcceptance"</span>, <span class="text-error">"AwaitingFunding"</span>, <span class="text-error">"Funded"</span>) <span class="text-secondary">or</span> (
         self.status == <span class="text-error">"Disputed"</span> <span class="text-secondary">and not</span> self.payee_evidence
     )
     <span class="text-secondary">if not</span> allowed:

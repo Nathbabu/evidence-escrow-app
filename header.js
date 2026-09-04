@@ -44,7 +44,12 @@ const BRADBURY_NETWORK = {
   chainIdHex: '0x107d', // 4221 decimal
   chainName: 'GenLayer Testnet Chain',
   nativeCurrency: { name: 'GEN', symbol: 'GEN', decimals: 18 },
-  rpcUrls: ['https://zksync-os-testnet-genlayer.zksync.dev'],
+  // Officially-documented endpoints (docs.genlayer.com/developers/networks):
+  // the GenLayer RPC handles contract ops AND passes through eth_* calls,
+  // with the underlying chain RPC as a documented fallback. Previously this
+  // pointed at zksync-os-testnet-genlayer.zksync.dev, which no longer appears
+  // in the docs.
+  rpcUrls: ['https://rpc.testnet-chain.genlayer.com', 'https://rpc-bradbury.genlayer.com'],
   blockExplorerUrls: ['https://explorer-bradbury.genlayer.com'],
 };
 
@@ -510,3 +515,4 @@ document.addEventListener('click', (e)=>{
     window.dispatchEvent(new CustomEvent('header:tick'));
   }, 30000);
 })();
+

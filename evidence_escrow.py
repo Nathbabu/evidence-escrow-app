@@ -10,20 +10,27 @@ check.
 
 Flow:
   1. Payer deploys the contract with the payee's address and the terms,
-     written in plain language.
+     written in plain language. The deal starts in AwaitingAcceptance.
+  1b. The named payee calls accept_deal() to agree to the terms, moving
+     the deal to AwaitingFunding. This makes sure nobody is bound to an
+     agreement they never actually saw and agreed to.
   2. Payer calls fund() to deposit the escrowed amount.
   3a. Happy path: payer calls confirm_complete() and the full balance
       goes to the payee. No AI involved.
   3b. Dispute path: either side calls submit_evidence() with their
       account of what happened, optionally including a URL (a delivery
       page, a live preview, a merged PR) for the contract to fetch as
-      supporting evidence. Once both sides have submitted, either can
-      call resolve_dispute() right away. If only one side responds,
+      supporting evidence. Each side gets exactly one submission, which
+      locks once made, so nobody can rewrite their account after seeing
+      the other side's. Once both sides have submitted, either can call
+      resolve_dispute() right away. If only one side responds,
       resolve_dispute() waits out a 24-hour response window before it
       can proceed on that one side's evidence alone, so neither party
       can force a ruling before the other has had a real chance to
       answer, and the case still isn't stuck forever if someone never
-      responds at all.
+      responds at all. If a submitted link can't be fetched at
+      resolution time, it degrades to a clear note for the arbitrator
+      rather than blocking the resolution.
   3c. Cancel path: payer calls cancel_deal() to call off a deal that
       was created by mistake, or where both sides agreed to sort
       things out elsewhere. Available any time before the payee has
@@ -82,10 +89,13 @@ class EvidenceEscrow(gl.Contract):
     payee: Address
     terms: str
     status: str
+    payee_accepted: bool
     payer_evidence: str
     payer_evidence_url: str
     payee_evidence: str
     payee_evidence_url: str
+    payer_evidence_locked: bool
+    payee_evidence_locked: bool
     payer_refund_percent: u256
     ruling_reasoning: str
     dispute_opened_at: str
@@ -95,18 +105,40 @@ class EvidenceEscrow(gl.Contract):
         The deployer becomes the payer. `payee` is the address that
         should be paid once the terms are satisfied. `terms` is a
         plain-language description of what counts as completion.
+
+        The deal starts in AwaitingAcceptance: the payee has to
+        explicitly accept these terms before the payer can fund it, so
+        nobody ends up bound to an agreement they never agreed to.
         """
         self.payer = gl.message.sender_address
         self.payee = Address(payee)
         self.terms = terms
-        self.status = "AwaitingFunding"
+        self.status = "AwaitingAcceptance"
+        self.payee_accepted = False
         self.payer_evidence = ""
         self.payer_evidence_url = ""
         self.payee_evidence = ""
         self.payee_evidence_url = ""
+        self.payer_evidence_locked = False
+        self.payee_evidence_locked = False
         self.payer_refund_percent = u256(0)
         self.ruling_reasoning = ""
         self.dispute_opened_at = ""
+
+    @gl.public.write
+    def accept_deal(self) -> None:
+        """
+        The named payee accepts the terms, moving the deal from
+        AwaitingAcceptance to AwaitingFunding so the payer can fund it.
+        Only the payee can call this, and only once, while the deal is
+        still awaiting acceptance.
+        """
+        if gl.message.sender_address != self.payee:
+            raise gl.vm.UserError("Only the named payee can accept this deal")
+        if self.status != "AwaitingAcceptance":
+            raise gl.vm.UserError(f"Cannot accept while status is {self.status}")
+        self.payee_accepted = True
+        self.status = "AwaitingFunding"
 
     @gl.public.write.payable
     def fund(self) -> None:
@@ -145,7 +177,7 @@ class EvidenceEscrow(gl.Contract):
         """
         if gl.message.sender_address != self.payer:
             raise gl.vm.UserError("Only the payer can cancel this deal")
-        allowed = self.status in ("AwaitingFunding", "Funded") or (
+        allowed = self.status in ("AwaitingAcceptance", "AwaitingFunding", "Funded") or (
             self.status == "Disputed" and not self.payee_evidence
         )
         if not allowed:
@@ -164,8 +196,14 @@ class EvidenceEscrow(gl.Contract):
         Either party records their side of the story, plus an optional
         link the contract can fetch as supporting evidence. The first
         submission moves the contract from Funded into Disputed and
-        starts the 24-hour response window. Calling again overwrites
-        that party's previous submission.
+        starts the 24-hour response window.
+
+        Evidence is locked once submitted: a party gets exactly one
+        submission, and it can't be overwritten afterward. Both sides'
+        evidence is readable on-chain the whole time, so without this
+        lock whoever submitted last could rewrite their account after
+        seeing the other side's, which would make the ruling unfair.
+        One submission each, final.
         """
         sender = gl.message.sender_address
         if sender != self.payer and sender != self.payee:
@@ -174,11 +212,21 @@ class EvidenceEscrow(gl.Contract):
             raise gl.vm.UserError(f"Cannot submit evidence while status is {self.status}")
 
         if sender == self.payer:
+            if self.payer_evidence_locked:
+                raise gl.vm.UserError(
+                    "You've already submitted your evidence; it's locked and can't be changed"
+                )
             self.payer_evidence = evidence
             self.payer_evidence_url = evidence_url
+            self.payer_evidence_locked = True
         else:
+            if self.payee_evidence_locked:
+                raise gl.vm.UserError(
+                    "You've already submitted your evidence; it's locked and can't be changed"
+                )
             self.payee_evidence = evidence
             self.payee_evidence_url = evidence_url
+            self.payee_evidence_locked = True
 
         if self.status == "Funded":
             self.status = "Disputed"
@@ -224,17 +272,28 @@ class EvidenceEscrow(gl.Contract):
         payer_url = self.payer_evidence_url
         payee_url = self.payee_evidence_url
 
+        def safe_fetch(url: str, who: str) -> str:
+            """
+            Fetch a submitted link's content, but never let a bad link
+            take down the whole resolution. A dead page, a timeout, or a
+            malformed URL returns a clear note the arbitrator can weigh
+            instead of raising, so funds can't get permanently stuck
+            behind a link that simply won't load anymore.
+            """
+            if not url:
+                return f"({who} did not submit a link)"
+            try:
+                return gl.nondet.web.render(url, mode="text")
+            except Exception:
+                return (
+                    f"({who} submitted a link, {url}, but it could not be "
+                    f"loaded, it may be offline, private, or invalid. Weigh "
+                    f"this on the written account rather than the link.)"
+                )
+
         def query_validators() -> str:
-            payer_web_data = (
-                gl.nondet.web.render(payer_url, mode="text")
-                if payer_url
-                else "(payer did not submit a link)"
-            )
-            payee_web_data = (
-                gl.nondet.web.render(payee_url, mode="text")
-                if payee_url
-                else "(payee did not submit a link)"
-            )
+            payer_web_data = safe_fetch(payer_url, "payer")
+            payee_web_data = safe_fetch(payee_url, "payee")
 
             task = f"""
 You are an impartial arbitrator settling an escrow dispute.
@@ -327,6 +386,10 @@ by a JSON parser without errors.
         return {"payer": self.payer.as_hex, "payee": self.payee.as_hex}
 
     @gl.public.view
+    def get_acceptance(self) -> bool:
+        return self.payee_accepted
+
+    @gl.public.view
     def get_balance(self) -> u256:
         return self.balance
 
@@ -337,6 +400,8 @@ by a JSON parser without errors.
             "payer_evidence_url": self.payer_evidence_url,
             "payee_evidence": self.payee_evidence,
             "payee_evidence_url": self.payee_evidence_url,
+            "payer_evidence_locked": "true" if self.payer_evidence_locked else "false",
+            "payee_evidence_locked": "true" if self.payee_evidence_locked else "false",
         }
 
     @gl.public.view

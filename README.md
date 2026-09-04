@@ -81,6 +81,19 @@ as a link; anything else still shows as plain text instead of
 disappearing, so no submitted evidence is silently lost, it just stops
 being something clickable.
 
+**Fourth later addition:** after review, a steward asked to tighten the
+evidence lifecycle in three ways, and all three are now in. First, the
+payee must explicitly accept the terms (`accept_deal()`) before the payer
+can fund — the deal starts in a new `AwaitingAcceptance` state — so nobody
+is bound to an agreement they never agreed to. Second, evidence now locks:
+each side gets exactly one `submit_evidence()` call, and it can't be
+overwritten, so a party can't quietly revise their account after seeing
+the other side's (the earlier version let a submission be overwritten
+right up until resolution). Third, resolution no longer breaks if a
+submitted evidence URL can't be fetched — a dead or unreachable link now
+degrades into a clear note for the arbitrator to weigh, instead of raising
+and stranding the funds in a dispute that can never resolve.
+
 ## Why this needs to be an Intelligent Contract
 
 A normal EVM contract can only evaluate things it can compute
@@ -106,34 +119,39 @@ prose even when they agree on the outcome.
 ## State machine
 
 ```
-AwaitingFunding --fund()--------------> Funded
-       |                                    |
-       | cancel_deal()      confirm_complete()|  submit_evidence()
-       |                                    |         |
-       v                                    v         v
-   Cancelled <---------------------    Released    Disputed <--+
-       ^                    |                          |        |
-       |  cancel_deal()     |                          +--------+
-       |  (only while       |                       submit_evidence()
-       |   payee hasn't     |                       (either side, updates
-       |   submitted yet)   |                        their own slot)
-       +--------------------+                          |
-                                       resolve_dispute(): only once both
-                                       sides have responded, or the 24-hour
-                                       response window has passed
-                                                          |
-                                                          v
-                                                      Resolved
+AwaitingAcceptance --accept_deal()--> AwaitingFunding --fund()--> Funded
+       |                                    |                        |
+       | cancel_deal()          cancel_deal()|      confirm_complete()|  submit_evidence()
+       |                                    |                        |         |
+       v                                    v                        v         v
+   Cancelled <----------------------------------------------    Released    Disputed <--+
+       ^                                     |                                 |        |
+       |  cancel_deal()                      |                                 +--------+
+       |  (any time before the payee has     |                       submit_evidence()
+       |   submitted evidence: awaiting       |                       (each side once, then
+       |   acceptance, funded, or an early    |                        locked -- no overwrite)
+       |   dispute)                           |                                 |
+       +--------------------------------------+                  resolve_dispute(): only once both
+                                                                 sides have responded, or the 24-hour
+                                                                 response window has passed
+                                                                                    |
+                                                                                    v
+                                                                                Resolved
 ```
 
-Every transition is access-controlled: only the payer can `fund()`,
+A deal starts in `AwaitingAcceptance`: the payee must call
+`accept_deal()` before the payer can fund, so nobody is bound to terms
+they never agreed to. Every transition is access-controlled: only the
+payee can `accept_deal()`; only the payer can `fund()`,
 `confirm_complete()`, or `cancel_deal()`; only the payer or payee can
 `submit_evidence()` or `resolve_dispute()`; anyone else is rejected
-before any LLM call happens. `cancel_deal()` has one extra rule beyond
-sender-checking: it stops being available the moment the payee has
-submitted their own evidence, since at that point the payee has a real
-claim in play and a unilateral payer exit would defeat the whole point
-of having a dispute path at all.
+before any LLM call happens. Two further rules matter: `submit_evidence()`
+locks per side -- each party gets exactly one submission and can't
+overwrite it after seeing the other's, so nobody can revise their account
+once the other side is visible. And `cancel_deal()` stops being available
+the moment the payee has submitted their own evidence, since at that point
+the payee has a real claim in play and a unilateral payer exit would
+defeat the whole point of having a dispute path at all.
 
 ## How a dispute gets resolved
 
@@ -188,13 +206,14 @@ level rather than a structural allow-list.
 
 | Method | Caller | Purpose |
 |---|---|---|
-| `__init__(payee, terms)` | deployer (becomes payer) | Set up the deal |
+| `__init__(payee, terms)` | deployer (becomes payer) | Set up the deal; starts in AwaitingAcceptance |
+| `accept_deal()` | payee | Accept the terms, moving the deal to AwaitingFunding so it can be funded |
 | `fund()` — payable | payer | Deposit the escrowed amount, once |
 | `confirm_complete()` | payer | Release full balance, no dispute |
-| `cancel_deal()` | payer | Call off the deal, full refund if funded; blocked once payee has submitted evidence |
-| `submit_evidence(evidence, evidence_url="")` | payer or payee | Record your side; first call opens the dispute and starts the response window |
+| `cancel_deal()` | payer | Call off the deal, full refund if funded; available until the payee submits evidence |
+| `submit_evidence(evidence, evidence_url="")` | payer or payee | Record your side, once — it locks after submitting and can't be overwritten; first call opens the dispute and starts the response window |
 | `resolve_dispute()` | payer or payee | Trigger the AI-arbitrated ruling, once both sides responded or the window passed |
-| `get_terms/get_status/get_dispute_opened_at/get_parties/get_balance/get_evidence/get_ruling` | anyone | Read-only state |
+| `get_terms/get_status/get_acceptance/get_dispute_opened_at/get_parties/get_balance/get_evidence/get_ruling` | anyone | Read-only state |
 
 ## The on-chain registry
 

@@ -28,6 +28,15 @@ a real 24 hours or a way to feed resolve_dispute() a mocked
 transaction datetime, which wasn't confirmed working outside gltest's
 .analyze() method.
 
+Since the contract now starts in AwaitingAcceptance, most tests use the
+_deploy_and_accept helper below: it deploys, then has the payee call
+accept_deal() so the deal reaches AwaitingFunding and can be funded.
+The payee must therefore be an account that can send its own
+transaction (create_account()), not a bare receive-only EOA, so the
+two balance tests that used to assert an exact payee balance now assert
+a before/after delta instead, to stay honest about the gas the payee
+spends on accept_deal().
+
 CONTRACT_PATH below assumes evidence_escrow.py sits next to this file.
 Adjust it if you place the contract elsewhere in your checkout (e.g.
 "tests/integration/icontracts/contracts/evidence_escrow.py" if you
@@ -39,7 +48,6 @@ import json
 from gltest import get_contract_factory, create_account
 from gltest.assertions import tx_execution_succeeded
 from gltest.types import TransactionStatus
-from eth_account import Account
 
 from tests.common.request import payload, post_request_localhost
 from tests.common.response import has_success_status
@@ -61,6 +69,20 @@ def _deploy(payee_address: str, terms: str = TERMS):
     return factory.deploy(args=[payee_address, terms])
 
 
+def _deploy_and_accept(payee, terms: str = TERMS):
+    """Deploy, then have the payee accept the terms so the deal reaches
+    AwaitingFunding. `payee` must be an account that can transact
+    (create_account()), since only the payee can call accept_deal().
+    Returns the funded-ready contract handle."""
+    contract = _deploy(payee.address, terms)
+    accept_tx = contract.connect(payee).accept_deal(args=[]).transact(
+        wait_transaction_status=TransactionStatus.FINALIZED
+    )
+    assert tx_execution_succeeded(accept_tx)
+    assert contract.get_status(args=[]).call() == "AwaitingFunding"
+    return contract
+
+
 def _mock_ruling(reasoning: str, payer_refund_percent: int) -> dict:
     return {
         "response": {
@@ -73,10 +95,13 @@ def _mock_ruling(reasoning: str, payer_refund_percent: int) -> dict:
 
 
 def test_fund_and_confirm_complete(setup_validators, default_account):
-    """Happy path: payer funds, confirms, payee is paid. No LLM involved."""
+    """Happy path: payee accepts, payer funds, confirms, payee is paid.
+    No LLM involved. Payee balance checked as a before/after delta since
+    the payee spent gas on accept_deal()."""
     setup_validators()
-    payee = Account.create()  # fresh EOA, receives only, safe to assert exact balance
-    contract = _deploy(payee.address)
+    payee = create_account()  # must send accept_deal(), so an accountable account
+    payee_balance_before = _get_eoa_balance(payee.address)
+    contract = _deploy_and_accept(payee)
 
     fund_tx = contract.fund(args=[]).transact(
         value=1000, wait_transaction_status=TransactionStatus.FINALIZED
@@ -92,14 +117,14 @@ def test_fund_and_confirm_complete(setup_validators, default_account):
     assert tx_execution_succeeded(confirm_tx)
     assert contract.get_status(args=[]).call() == "Released"
     assert contract.get_balance(args=[]).call() == 0
-    assert _get_eoa_balance(payee.address) == 1000
+    assert _get_eoa_balance(payee.address) > payee_balance_before
 
 
 def test_only_payer_can_fund(setup_validators, default_account):
     setup_validators()
-    payee = Account.create()
+    payee = create_account()
     stranger = create_account()
-    contract = _deploy(payee.address)
+    contract = _deploy_and_accept(payee)
 
     tx = (
         contract.connect(stranger)
@@ -111,8 +136,8 @@ def test_only_payer_can_fund(setup_validators, default_account):
 
 def test_cannot_fund_twice(setup_validators, default_account):
     setup_validators()
-    payee = Account.create()
-    contract = _deploy(payee.address)
+    payee = create_account()
+    contract = _deploy_and_accept(payee)
 
     tx1 = contract.fund(args=[]).transact(
         value=1000, wait_transaction_status=TransactionStatus.FINALIZED
@@ -127,8 +152,8 @@ def test_cannot_fund_twice(setup_validators, default_account):
 
 def test_cannot_resolve_before_disputed(setup_validators, default_account):
     setup_validators()
-    payee = Account.create()
-    contract = _deploy(payee.address)
+    payee = create_account()
+    contract = _deploy_and_accept(payee)
 
     contract.fund(args=[]).transact(
         value=1000, wait_transaction_status=TransactionStatus.FINALIZED
@@ -141,9 +166,9 @@ def test_cannot_resolve_before_disputed(setup_validators, default_account):
 
 def test_only_parties_can_submit_evidence(setup_validators, default_account):
     setup_validators()
-    payee = Account.create()
+    payee = create_account()
     stranger = create_account()
-    contract = _deploy(payee.address)
+    contract = _deploy_and_accept(payee)
 
     contract.fund(args=[]).transact(
         value=1000, wait_transaction_status=TransactionStatus.FINALIZED
@@ -160,8 +185,8 @@ def test_cannot_resolve_with_only_one_side_before_window(setup_validators, defau
     """The fix for the reviewer-reported issue: one side responding
     isn't enough to force a ruling before the 24-hour window passes."""
     setup_validators()
-    payee = Account.create()
-    contract = _deploy(payee.address)
+    payee = create_account()
+    contract = _deploy_and_accept(payee)
 
     contract.fund(args=[]).transact(
         value=1000, wait_transaction_status=TransactionStatus.FINALIZED
@@ -184,7 +209,7 @@ def test_evidence_submission_from_both_parties(setup_validators, default_account
     and the first submission flips status from Funded to Disputed."""
     setup_validators()
     payee = create_account()  # needs to send its own tx here, so not a bare EOA
-    contract = _deploy(payee.address)
+    contract = _deploy_and_accept(payee)
 
     contract.fund(args=[]).transact(
         value=1000, wait_transaction_status=TransactionStatus.FINALIZED
@@ -210,11 +235,11 @@ def test_evidence_submission_from_both_parties(setup_validators, default_account
 
 
 def test_cancel_before_funding(setup_validators, default_account):
-    """Cancel with nothing ever deposited: just a state change, no
-    transfer should be triggered at all."""
+    """Cancel with nothing ever deposited, after the payee accepted:
+    just a state change, no transfer should be triggered at all."""
     setup_validators()
-    payee = Account.create()
-    contract = _deploy(payee.address)
+    payee = create_account()
+    contract = _deploy_and_accept(payee)
 
     tx = contract.cancel_deal(args=[]).transact(
         wait_transaction_status=TransactionStatus.FINALIZED
@@ -227,8 +252,8 @@ def test_cancel_after_funding_refunds_payer(setup_validators, default_account):
     """Cancel with funds already in escrow: full refund goes back to
     the payer, checked as a real balance delta, not just a status flip."""
     setup_validators()
-    payee = Account.create()
-    contract = _deploy(payee.address)
+    payee = create_account()
+    contract = _deploy_and_accept(payee)
     payer_balance_before = _get_eoa_balance(default_account.address)
 
     contract.fund(args=[]).transact(
@@ -250,8 +275,8 @@ def test_cancel_with_only_payer_evidence(setup_validators, default_account):
     """Dispute has started, but only the payer has spoken so far;
     cancelling should still be allowed."""
     setup_validators()
-    payee = Account.create()
-    contract = _deploy(payee.address)
+    payee = create_account()
+    contract = _deploy_and_accept(payee)
 
     contract.fund(args=[]).transact(
         value=1000, wait_transaction_status=TransactionStatus.FINALIZED
@@ -277,7 +302,7 @@ def test_cannot_cancel_after_payee_evidence(setup_validators, default_account):
     its own dedicated test, not just a side effect of another one."""
     setup_validators()
     payee = create_account()  # needs to send its own tx to respond
-    contract = _deploy(payee.address)
+    contract = _deploy_and_accept(payee)
 
     contract.fund(args=[]).transact(
         value=1000, wait_transaction_status=TransactionStatus.FINALIZED
@@ -300,9 +325,9 @@ def test_cannot_cancel_after_payee_evidence(setup_validators, default_account):
 
 def test_only_payer_can_cancel(setup_validators, default_account):
     setup_validators()
-    payee = Account.create()
+    payee = create_account()
     stranger = create_account()
-    contract = _deploy(payee.address)
+    contract = _deploy_and_accept(payee)
 
     tx = (
         contract.connect(stranger)
@@ -325,7 +350,7 @@ def test_dispute_full_release_to_payee(setup_validators, default_account):
     reasoning = "The delivered page matches the brief and was live on time."
     setup_validators(_mock_ruling(reasoning, payer_refund_percent=0))
 
-    contract = _deploy(payee.address)
+    contract = _deploy_and_accept(payee)
     contract.fund(args=[]).transact(
         value=1000, wait_transaction_status=TransactionStatus.FINALIZED
     )
@@ -358,7 +383,7 @@ def test_dispute_partial_refund(setup_validators, default_account):
     reasoning = "Only half the agreed scope was delivered by the deadline."
     setup_validators(_mock_ruling(reasoning, payer_refund_percent=50))
 
-    contract = _deploy(payee.address)
+    contract = _deploy_and_accept(payee)
     contract.fund(args=[]).transact(
         value=1000, wait_transaction_status=TransactionStatus.FINALIZED
     )
@@ -380,3 +405,162 @@ def test_dispute_partial_refund(setup_validators, default_account):
     assert ruling["payer_refund_percent"] == 50
     assert contract.get_balance(args=[]).call() == 0
     assert _get_eoa_balance(payee.address) > payee_balance_before
+
+
+# ---------------------------------------------------------------------
+# Acceptance gate (new): the payee must accept the terms before the
+# payer can fund. This is what stops someone being bound to an escrow
+# whose terms they never agreed to.
+# ---------------------------------------------------------------------
+
+def test_deal_starts_awaiting_acceptance(setup_validators, default_account):
+    """A freshly deployed deal is not fundable yet -- it waits on the
+    payee to accept first."""
+    setup_validators()
+    payee = create_account()
+    contract = _deploy(payee.address)
+    assert contract.get_status(args=[]).call() == "AwaitingAcceptance"
+    assert contract.get_acceptance(args=[]).call() is False
+
+
+def test_cannot_fund_before_acceptance(setup_validators, default_account):
+    """Funding is blocked until the payee has accepted, even from the
+    payer."""
+    setup_validators()
+    payee = create_account()
+    contract = _deploy(payee.address)
+
+    tx = contract.fund(args=[]).transact(
+        value=1000, wait_transaction_status=TransactionStatus.FINALIZED
+    )
+    assert not tx_execution_succeeded(tx)
+    assert contract.get_status(args=[]).call() == "AwaitingAcceptance"
+
+
+def test_only_payee_can_accept(setup_validators, default_account):
+    """Neither the payer nor a stranger can accept on the payee's
+    behalf -- only the named payee."""
+    setup_validators()
+    payee = create_account()
+    stranger = create_account()
+    contract = _deploy(payee.address)
+
+    # payer (default account) tries to accept
+    payer_tx = contract.accept_deal(args=[]).transact(
+        wait_transaction_status=TransactionStatus.FINALIZED
+    )
+    assert not tx_execution_succeeded(payer_tx)
+
+    # a stranger tries to accept
+    stranger_tx = contract.connect(stranger).accept_deal(args=[]).transact(
+        wait_transaction_status=TransactionStatus.FINALIZED
+    )
+    assert not tx_execution_succeeded(stranger_tx)
+
+    assert contract.get_status(args=[]).call() == "AwaitingAcceptance"
+    assert contract.get_acceptance(args=[]).call() is False
+
+
+def test_accept_moves_to_awaiting_funding(setup_validators, default_account):
+    """The payee accepting moves the deal forward and records the
+    acceptance."""
+    setup_validators()
+    payee = create_account()
+    contract = _deploy(payee.address)
+
+    tx = contract.connect(payee).accept_deal(args=[]).transact(
+        wait_transaction_status=TransactionStatus.FINALIZED
+    )
+    assert tx_execution_succeeded(tx)
+    assert contract.get_status(args=[]).call() == "AwaitingFunding"
+    assert contract.get_acceptance(args=[]).call() is True
+
+
+def test_cannot_accept_twice(setup_validators, default_account):
+    """Once accepted, accepting again is rejected (wrong state)."""
+    setup_validators()
+    payee = create_account()
+    contract = _deploy_and_accept(payee)
+
+    tx = contract.connect(payee).accept_deal(args=[]).transact(
+        wait_transaction_status=TransactionStatus.FINALIZED
+    )
+    assert not tx_execution_succeeded(tx)
+
+
+def test_cancel_during_awaiting_acceptance(setup_validators, default_account):
+    """The payer can back out of a deal the payee never accepted --
+    otherwise a deal could sit stuck forever if the payee ghosts."""
+    setup_validators()
+    payee = create_account()
+    contract = _deploy(payee.address)
+    assert contract.get_status(args=[]).call() == "AwaitingAcceptance"
+
+    tx = contract.cancel_deal(args=[]).transact(
+        wait_transaction_status=TransactionStatus.FINALIZED
+    )
+    assert tx_execution_succeeded(tx)
+    assert contract.get_status(args=[]).call() == "Cancelled"
+
+
+# ---------------------------------------------------------------------
+# Evidence locking (new): each side gets exactly one submission. Once
+# a party has submitted, they can't overwrite it -- so nobody can
+# revise their account after seeing the other side's.
+# ---------------------------------------------------------------------
+
+def test_evidence_locks_after_first_submission(setup_validators, default_account):
+    """A party's second submit_evidence call is rejected; their first
+    submission stands, unchanged."""
+    setup_validators()
+    payee = create_account()
+    contract = _deploy_and_accept(payee)
+    contract.fund(args=[]).transact(
+        value=1000, wait_transaction_status=TransactionStatus.FINALIZED
+    )
+
+    first = contract.submit_evidence(args=["My first and only account.", ""]).transact(
+        wait_transaction_status=TransactionStatus.FINALIZED
+    )
+    assert tx_execution_succeeded(first)
+    assert contract.get_status(args=[]).call() == "Disputed"
+
+    # same party tries to overwrite
+    second = contract.submit_evidence(
+        args=["Actually, let me change my story after seeing theirs.", ""]
+    ).transact(wait_transaction_status=TransactionStatus.FINALIZED)
+    assert not tx_execution_succeeded(second)
+
+    # the original submission is what's on record, and it's marked locked
+    evidence = contract.get_evidence(args=[]).call()
+    assert evidence["payer_evidence"] == "My first and only account."
+    assert evidence["payer_evidence_locked"] == "true"
+
+
+def test_both_sides_lock_independently(setup_validators, default_account):
+    """Locking is per-side: after both submit once, each side is
+    locked, and neither can resubmit."""
+    setup_validators()
+    payee = create_account()
+    contract = _deploy_and_accept(payee)
+    contract.fund(args=[]).transact(
+        value=1000, wait_transaction_status=TransactionStatus.FINALIZED
+    )
+
+    contract.submit_evidence(args=["Payer's one account.", ""]).transact(
+        wait_transaction_status=TransactionStatus.FINALIZED
+    )
+    contract.connect(payee).submit_evidence(args=["Payee's one account.", ""]).transact(
+        wait_transaction_status=TransactionStatus.FINALIZED
+    )
+
+    evidence = contract.get_evidence(args=[]).call()
+    assert evidence["payer_evidence_locked"] == "true"
+    assert evidence["payee_evidence_locked"] == "true"
+
+    # payee tries to revise after seeing the payer's side -- rejected
+    payee_retry = contract.connect(payee).submit_evidence(
+        args=["Changed my mind now that I've read theirs.", ""]
+    ).transact(wait_transaction_status=TransactionStatus.FINALIZED)
+    assert not tx_execution_succeeded(payee_retry)
+    assert contract.get_evidence(args=[]).call()["payee_evidence"] == "Payee's one account."

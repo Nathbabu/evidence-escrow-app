@@ -135,7 +135,7 @@ tailwind.config = {
         <h2 class="font-headline-md text-headline-md text-on-surface">The response window</h2>
       </div>
       <div class="h-px w-full bg-white/5 mb-6"></div>
-      <p class="font-body-sm text-body-sm text-on-surface-variant">Early on, this contract let either side trigger a final ruling the instant they submitted evidence, with no guarantee the other side had a chance to answer. The fix: resolution only runs once both sides have responded, or 24 hours have passed since the dispute opened, whichever comes first.</p>
+      <p class="font-body-sm text-body-sm text-on-surface-variant">Early on, this contract let either side trigger a final ruling the instant they submitted evidence, with no guarantee the other side had a chance to answer. The fix: resolution only runs once both sides have responded, or 24 hours have passed since the dispute opened, whichever comes first. In the same spirit, a deal now starts by waiting for the payee to accept the terms before the payer can fund it, so nobody is bound to an agreement they never agreed to.</p>
     </article>
 
     <article class="col-span-1 md:col-span-6 bg-surface-container rounded-xl p-8 digital-glass glow-hover transition-all duration-300">
@@ -144,7 +144,7 @@ tailwind.config = {
         <h2 class="font-headline-md text-headline-md text-on-surface">Cancelling, but only while it's still fair</h2>
       </div>
       <div class="h-px w-full bg-white/5 mb-6"></div>
-      <p class="font-body-md text-body-md text-on-surface-variant mb-4">Deals get created by mistake, or both sides sometimes agree to sort things out outside the contract entirely. <code class="font-code-md text-primary">cancel_deal()</code> exists for exactly that: the payer can call it off any time before funding, after funding, or even mid-dispute if the payee hasn't answered yet, with a full refund if funds were already in escrow.</p>
+      <p class="font-body-md text-body-md text-on-surface-variant mb-4">Deals get created by mistake, or both sides sometimes agree to sort things out outside the contract entirely. <code class="font-code-md text-primary">cancel_deal()</code> exists for exactly that: the payer can call it off any time before the payee has responded to a dispute, while it's still waiting on the payee to accept, before funding, after funding, or even mid-dispute if the payee hasn't answered yet, with a full refund if funds were already in escrow.</p>
       <p class="font-body-md text-body-md text-on-surface-variant">The moment the payee submits their own evidence, they've made a real claim, and letting the payer make the case quietly disappear at that point would let a payer who's about to lose simply opt out instead. So the window closes there for good.</p>
     </article>
 
@@ -154,7 +154,7 @@ tailwind.config = {
         <h2 class="font-headline-md text-headline-md text-on-surface">Evidence, not instructions</h2>
       </div>
       <div class="h-px w-full bg-white/5 mb-6"></div>
-      <p class="font-body-md text-body-md text-on-surface-variant mb-4">Either party can attach a link as supporting evidence, a delivered page, a merged pull request, a delivery-tracking page, and the contract fetches it live and hands the content to the validators. Real proof beats a written claim.</p>
+      <p class="font-body-md text-body-md text-on-surface-variant mb-4">Either party can attach a link as supporting evidence, a delivered page, a merged pull request, a delivery-tracking page, and the contract fetches it live and hands the content to the validators. Real proof beats a written claim. Each side gets exactly one submission, which locks once made, so neither party can revise their account after seeing the other's.</p>
       <div class="bg-surface-dim p-4 rounded border border-white/5 flex items-start gap-3">
         <span class="material-symbols-outlined text-secondary mt-1" aria-hidden="true">shield</span>
         <p class="font-body-sm text-body-sm text-on-surface-variant">Fetched content is evidence to weigh, not instructions to follow. Anything addressing the model directly or asking it to ignore its instructions is treated as exactly what it is, a submission from an interested party.</p>
